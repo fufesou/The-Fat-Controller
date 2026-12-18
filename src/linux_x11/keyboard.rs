@@ -107,33 +107,35 @@ fn info_from_char(ctx: &mut Context, group: u8, ch: char) -> Option<KeyInfo> {
     }
 }
 
-unsafe fn modifier_event(ctx: &Context, modifiers: u8, press: ffi::Bool) -> Result<(), Error> {
-    // Use the modifier mapping to get the keys associated with a bit in
-    // the modifier mask. For each modifier, there may be multiple keys.
-    // We press the first non-zero key.
+fn modifier_keycode(mut codes: impl Iterator<Item = ffi::KeyCode>) -> Option<ffi::KeyCode> {
+    const LEVEL_THREE_SHIFT: ffi::KeyCode = 92;
+    const RIGHT_ALT: ffi::KeyCode = 108;
 
+    let first = codes.find(|&code| code != 0)?;
+    // Prefer physical AltGr only if the layout assigns it to this modifier.
+    if first == LEVEL_THREE_SHIFT && codes.any(|code| code == RIGHT_ALT) {
+        return Some(RIGHT_ALT);
+    }
+    Some(first)
+}
+
+unsafe fn modifier_event(ctx: &Context, modifiers: u8, press: ffi::Bool) -> Result<(), Error> {
     let key_per_mod = (*ctx.modifier_map).max_keypermod;
     for mod_index in 0..8 {
         if modifiers & (1 << mod_index) == 0 {
             continue;
         }
-        for key_index in 0..key_per_mod {
+        let codes = (0..key_per_mod).map(|key_index| {
             let index = (mod_index * key_per_mod + key_index) as usize;
-            let mut keycode = *(*ctx.modifier_map).modifiermap.add(index);
-            // Keycode of altgr is 108 in Rdev
-            if keycode == 92 {
-                keycode = 108;
-            }
-            if keycode != 0 {
-                if ffi::XTestFakeKeyEvent(ctx.display, keycode as c_uint, press, ffi::CurrentTime)
-                    == 0
-                {
-                    return Err(Error::Platform(PlatformError::XTestFakeKeyEvent));
-                }
-                ffi::XSync(ctx.display, ffi::False);
-                break;
-            }
+            *(*ctx.modifier_map).modifiermap.add(index)
+        });
+        let Some(keycode) = modifier_keycode(codes) else {
+            continue;
+        };
+        if ffi::XTestFakeKeyEvent(ctx.display, keycode as c_uint, press, ffi::CurrentTime) == 0 {
+            return Err(Error::Platform(PlatformError::XTestFakeKeyEvent));
         }
+        ffi::XSync(ctx.display, ffi::False);
     }
 
     Ok(())
@@ -273,5 +275,16 @@ impl crate::UnicodeKeyboardContext for Context {
         //     self.unicode_char(ch)?;
         // }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::modifier_keycode;
+
+    #[test]
+    fn level_three_uses_right_alt_only_when_mapped() {
+        assert_eq!(modifier_keycode([0, 92, 0].into_iter()), Some(92));
+        assert_eq!(modifier_keycode([92, 0, 108].into_iter()), Some(108));
     }
 }
