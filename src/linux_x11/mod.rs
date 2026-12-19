@@ -318,8 +318,15 @@ impl Context {
 
 #[inline]
 fn change_keyboard_mapping(display: *mut Display, keycode: u8, keysym: ffi::KeySym) {
+    // XKB expands a lone Latin-1 capital to lowercase at level zero.
+    // Specify both levels so the unshifted key produces the requested capital.
+    let symbols = [keysym; 2];
+    let levels = match u8::try_from(keysym) {
+        Ok(c) if char::from(c).is_uppercase() => 2,
+        _ => 1,
+    };
     unsafe {
-        ffi::XChangeKeyboardMapping(display, keycode as c_int, 1, &keysym, 1);
+        ffi::XChangeKeyboardMapping(display, keycode as c_int, levels, symbols.as_ptr(), 1);
         ffi::XSync(display, ffi::False);
     }
 }
@@ -338,5 +345,16 @@ impl Drop for Context {
 fn test_unused_keycode() -> Result<(), Error> {
     let context = Context::new()?;
     dbg!(&context.unused_keycodes);
+    Ok(())
+}
+
+#[test]
+fn remap_uppercase_at_level_zero() -> Result<(), Error> {
+    let mut context = Context::new()?;
+    for symbol in ['É', 'A'] {
+        let keysym = symbol as ffi::KeySym;
+        let keycode = context.remapping(keysym)?;
+        assert_eq!(context.get_remapped_keycode(keysym), Some(keycode));
+    }
     Ok(())
 }
